@@ -1,7 +1,7 @@
 {
-  "generatedAt": "2026-12-03T17:26:21.326Z",
+  "generatedAt": "2026-12-04T22:41:37.579Z",
   "source": "https://m.shanhs.com/sapi/gateway/shanhs-global-recycle-api/samsung",
-  "totalModels": 533,
+  "totalModels": 535,
   "gtiModelCount": 32,
   "models": [
     {
@@ -5263,6 +5263,28 @@
     {
       "modelId": 17595,
       "modelName": "REDMI 17 4G",
+      "brandId": 110,
+      "brandName": "XIAOMI",
+      "categoryId": 1,
+      "categoryName": "Smartphone & Tablet",
+      "gtiFlag": false,
+      "gtiSkus": [],
+      "restrictedSkus": []
+    },
+    {
+      "modelId": 17654,
+      "modelName": "Xiaomi 18 Pro Max",
+      "brandId": 110,
+      "brandName": "XIAOMI",
+      "categoryId": 1,
+      "categoryName": "Smartphone & Tablet",
+      "gtiFlag": false,
+      "gtiSkus": [],
+      "restrictedSkus": []
+    },
+    {
+      "modelId": 17655,
+      "modelName": "Xiaomi 18 Pro",
       "brandId": 110,
       "brandName": "XIAOMI",
       "categoryId": 1,
