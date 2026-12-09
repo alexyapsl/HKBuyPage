@@ -1,7 +1,7 @@
 {
-  "generatedAt": "2026-12-08T04:33:50.078Z",
+  "generatedAt": "2026-12-09T01:25:06.139Z",
   "source": "https://m.shanhs.com/sapi/gateway/shanhs-global-recycle-api/samsung",
-  "totalModels": 535,
+  "totalModels": 536,
   "gtiModelCount": 32,
   "models": [
     {
@@ -4592,6 +4592,17 @@
     {
       "modelId": 17497,
       "modelName": "POCO X8 Pro Max",
+      "brandId": 110,
+      "brandName": "XIAOMI",
+      "categoryId": 1,
+      "categoryName": "Smartphone & Tablet",
+      "gtiFlag": false,
+      "gtiSkus": [],
+      "restrictedSkus": []
+    },
+    {
+      "modelId": 17496,
+      "modelName": "POCO X8 Pro",
       "brandId": 110,
       "brandName": "XIAOMI",
       "categoryId": 1,
