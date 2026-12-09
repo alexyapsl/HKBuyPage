@@ -24,6 +24,11 @@
     .ok { color:#2e7d32; } .bad { color:#c62828; } .warn { color:#b26a00; }
     .pill { display:inline-block; padding:3px 10px; border-radius:999px; background:#eef2ff; color:#1428a0; font-size:12px; font-weight:700; }
     a { color:#1428a0; }
+    #custOverlay { position: fixed; inset: 0; background: rgba(247,248,251,.96); display: flex; align-items: center; justify-content: center; z-index: 99; }
+    #custOverlay[hidden] { display: none; }
+    .overlay-card { background:#fff; border-radius:16px; padding:36px 44px; text-align:center; box-shadow:0 8px 24px rgba(0,0,0,.12); max-width: 420px; }
+    .spinner { width:42px; height:42px; margin:0 auto 16px; border:4px solid #e8ecf7; border-top-color:#1428a0; border-radius:50%; animation: spin .9s linear infinite; }
+    @keyframes spin { to { transform: rotate(360deg); } }
   </style>
 </head>
 <body>
@@ -82,9 +87,22 @@
     <pre id="resultOut">Result log will appear here.</pre>
   </div>
 
+  <div id="custOverlay" hidden>
+    <div class="overlay-card">
+      <div class="spinner"></div>
+      <h2 id="ovTitle">Preparing your cart…</h2>
+      <p id="ovStatus" class="muted"></p>
+      <button class="secondary" id="ovCancelBtn" style="display:none">Cancel</button>
+    </div>
+  </div>
+
   <script>
     const $ = (id) => document.getElementById(id);
     const state = { autorunTimer: null, cancelled: false };
+
+    function overlayShow() { $('custOverlay').hidden = false; }
+    function overlaySet(title, text) { $('ovTitle').textContent = title; $('ovStatus').textContent = text || ''; }
+    function overlayHide() { $('custOverlay').hidden = true; }
 
     function splitList(value) {
       return (value || '')
@@ -144,9 +162,9 @@
         credentials: 'include',
         headers: {
           'Content-Type': 'application/json',
-          'Accept': 'application/json, text/javascript, */*; q=0.01',
-          'Origin': 'https://www.samsung.com',
-          'Referer': 'https://www.samsung.com/'
+          'Accept': 'application/json, text/javascript, */*; q=0.01'
+          // Origin/Referer are browser-controlled forbidden headers — the real
+          // samsung.com origin is sent automatically when hosted on samsung.com.
         },
         body: JSON.stringify(body)
       });
@@ -193,6 +211,10 @@
         return;
       }
 
+      overlayShow();
+      overlaySet('Adding your items to the cart…', req.skus.length + ' item(s)');
+      $('ovCancelBtn').style.display = 'none';
+
       try {
         fireTracking(req);
         logLine(out, 'tracking', 'fbq/gtag AddToCart fired if available');
@@ -205,7 +227,9 @@
         }
 
         const voucherResults = [];
-        for (const voucherId of req.vouchers) {
+        for (let i = 0; i < req.vouchers.length; i++) {
+          const voucherId = req.vouchers[i];
+          overlaySet('Applying vouchers…', `Voucher ${i + 1} of ${req.vouchers.length}: ${voucherId}`);
           const voucherRes = await postJson(ep.vouchers, { voucherId, voucherPopup: false });
           voucherResults.push({ voucherId, status: voucherRes.status, ok: voucherRes.ok, snippet: voucherRes.textSnippet.slice(0, 300) });
           logLine(out, `voucher ${voucherId}`, `${voucherRes.status}${voucherRes.ok ? '' : ' — not accepted'}`);
@@ -218,12 +242,15 @@
 
         if (req.redirect) {
           logLine(out, 'redirect', `Opening cart: ${ep.cart}`);
+          overlaySet('Done! Taking you to your cart…', '');
           $('resultOut').textContent = out.join('\n');
           window.setTimeout(() => { window.location.href = ep.cart; }, 1200);
           return;
         }
+        overlayHide();
         $('resultOut').textContent = out.join('\n');
       } catch (err) {
+        overlayHide();
         logLine(out, 'ERROR', err.message || String(err));
         $('resultOut').textContent = out.join('\n');
         $('summary').innerHTML = '<span class="bad">Run failed. If this page is not on samsung.com / shop.samsung.com, CORS/login cookies will block the POST.</span>';
@@ -238,11 +265,24 @@
       return req;
     }
 
+    function cancelAutorun() {
+      state.cancelled = true;
+      if (state.autorunTimer) window.clearInterval(state.autorunTimer);
+      $('cancelBtn').disabled = true;
+      overlayHide();
+      $('summary').innerHTML = '<span class="bad">Autorun cancelled.</span>';
+    }
+
     function scheduleAutorun() {
       const req = refreshParsed();
       if (!req.autorun) return;
       let seconds = 3;
       $('cancelBtn').disabled = false;
+      if (req.live) {
+        overlayShow();
+        overlaySet('Preparing your cart…', `Starting in ${seconds}s…`);
+        $('ovCancelBtn').style.display = '';
+      }
       $('summary').innerHTML = `<span class="warn">Autorun in ${seconds}s… click Cancel autorun to stop.</span>`;
       state.autorunTimer = window.setInterval(() => {
         if (state.cancelled) return;
@@ -251,6 +291,7 @@
           window.clearInterval(state.autorunTimer);
           run(req);
         } else {
+          if (req.live) overlaySet('Preparing your cart…', `Starting in ${seconds}s…`);
           $('summary').innerHTML = `<span class="warn">Autorun in ${seconds}s… click Cancel autorun to stop.</span>`;
         }
       }, 1000);
@@ -279,12 +320,8 @@
       $('summary').textContent = 'Link copied.';
     });
     $('runBtn').addEventListener('click', () => run(refreshParsed()));
-    $('cancelBtn').addEventListener('click', () => {
-      state.cancelled = true;
-      if (state.autorunTimer) window.clearInterval(state.autorunTimer);
-      $('cancelBtn').disabled = true;
-      $('summary').innerHTML = '<span class="bad">Autorun cancelled.</span>';
-    });
+    $('cancelBtn').addEventListener('click', cancelAutorun);
+    $('ovCancelBtn').addEventListener('click', cancelAutorun);
     $('cartBtn').addEventListener('click', () => {
       const req = refreshParsed();
       window.location.href = endpoints(req.lang).cart;
