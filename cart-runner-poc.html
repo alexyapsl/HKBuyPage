@@ -24,11 +24,18 @@
     .ok { color:#2e7d32; } .bad { color:#c62828; } .warn { color:#b26a00; }
     .pill { display:inline-block; padding:3px 10px; border-radius:999px; background:#eef2ff; color:#1428a0; font-size:12px; font-weight:700; }
     a { color:#1428a0; }
-    #custOverlay { position: fixed; inset: 0; background: rgba(247,248,251,.96); display: flex; align-items: center; justify-content: center; z-index: 99; }
+    /* Customer overlay — mimics shop.samsung.com/hk/magic loading page:
+       plain white, centered SAMSUNG wordmark, thin ring spinner, Open Sans. */
+    #custOverlay { position: fixed; inset: 0; background: #fff; display: flex; align-items: center; justify-content: center; z-index: 99; font-family: 'Open Sans','SamsungOne','SamsungSharpSans',-apple-system,BlinkMacSystemFont,sans-serif; }
     #custOverlay[hidden] { display: none; }
-    .overlay-card { background:#fff; border-radius:16px; padding:36px 44px; text-align:center; box-shadow:0 8px 24px rgba(0,0,0,.12); max-width: 420px; }
-    .spinner { width:42px; height:42px; margin:0 auto 16px; border:4px solid #e8ecf7; border-top-color:#1428a0; border-radius:50%; animation: spin .9s linear infinite; }
+    .overlay-card { padding: 36px 44px; text-align: center; max-width: 440px; }
+    .wordmark { font-size: 24px; font-weight: 700; letter-spacing: .38em; text-indent: .38em; color: #000; margin-bottom: 34px; }
+    .spinner { width: 44px; height: 44px; margin: 0 auto 18px; border: 3px solid #e8ecf7; border-top-color: #1428a0; border-radius: 50%; animation: spin .9s linear infinite; }
     @keyframes spin { to { transform: rotate(360deg); } }
+    #ovIcon { font-size: 44px; line-height: 1; margin-bottom: 14px; color: #b26a00; }
+    #ovTitle { font-size: 19px; font-weight: 700; color: #1d1d1f; margin: 0 0 8px; }
+    #ovStatus { color: #555; font-size: 14px; margin: 0; }
+    #ovActions { margin-top: 18px; }
   </style>
 </head>
 <body>
@@ -39,7 +46,7 @@
       <code>?skus=SM-F9760ZKPTGY:1,SM-F9760ZVPTGY:1&vouchers=SPAY2026,HELLO2026&lang=hk&live=1&autorun=1</code>
     </p>
     <p class="muted">
-      Flow: parse params → fire tracking if present → POST multi add-to-cart → POST vouchers one by one → redirect to cart.
+      Flow: parse params → fire tracking if present → POST multi add-to-cart (falls back to per-item adds if one is out of stock) → POST vouchers one by one → redirect to cart.
     </p>
   </div>
 
@@ -89,9 +96,12 @@
 
   <div id="custOverlay" hidden>
     <div class="overlay-card">
-      <div class="spinner"></div>
+      <div class="wordmark">SAMSUNG</div>
+      <div class="spinner" id="ovSpinner"></div>
+      <div id="ovIcon" hidden>&#9888;</div>
       <h2 id="ovTitle">Preparing your cart…</h2>
-      <p id="ovStatus" class="muted"></p>
+      <p id="ovStatus"></p>
+      <div id="ovActions"></div>
       <button class="secondary" id="ovCancelBtn" style="display:none">Cancel</button>
     </div>
   </div>
@@ -100,8 +110,10 @@
     const $ = (id) => document.getElementById(id);
     const state = { autorunTimer: null, cancelled: false };
 
-    function overlayShow() { $('custOverlay').hidden = false; }
+    function overlayShow() { $('custOverlay').hidden = false; $('ovSpinner').style.display = ''; $('ovIcon').hidden = true; $('ovActions').innerHTML = ''; }
     function overlaySet(title, text) { $('ovTitle').textContent = title; $('ovStatus').textContent = text || ''; }
+    function overlaySetIcon(html) { $('ovSpinner').style.display = 'none'; const i = $('ovIcon'); i.hidden = false; i.innerHTML = html; }
+    function overlayActions(html) { $('ovActions').innerHTML = html || ''; }
     function overlayHide() { $('custOverlay').hidden = true; }
 
     function splitList(value) {
@@ -219,11 +231,32 @@
         fireTracking(req);
         logLine(out, 'tracking', 'fbq/gtag AddToCart fired if available');
 
-        const cartRes = await postJson(ep.addToCart, req.skus);
+        let cartRes = await postJson(ep.addToCart, req.skus);
         logLine(out, 'addToCart status', `${cartRes.status} (${cartRes.contentType || 'unknown content-type'})`);
+
+        // Out-of-stock handling: if the multi-add is rejected (400 = at least one
+        // SKU can't be added), retry item-by-item so in-stock items still land in
+        // cart and we can name the unavailable ones.
+        const failedSkus = [];
         if (!cartRes.ok) {
           logLine(out, 'addToCart error', cartRes.textSnippet || '(empty body)');
-          throw new Error(cartRes.status === 400 ? 'Samsung rejected add-to-cart (400).' : `Add-to-cart failed (${cartRes.status}).`);
+          overlaySet('Checking item availability…', 'Retrying items individually');
+          let anyAdded = false;
+          for (const sku of req.skus) {
+            const single = await postJson(ep.addToCart, [sku]);
+            logLine(out, `single ${sku.productCode}`, `${single.status}${single.ok ? '' : ' — ' + (single.textSnippet || '').slice(0, 150)}`);
+            if (single.ok) { anyAdded = true; } else { failedSkus.push(sku.productCode); }
+          }
+          if (!anyAdded) {
+            overlaySetIcon('&#9888;');
+            overlaySet('Sorry, these items are unavailable', 'None of the items could be added to your cart. They may be out of stock.');
+            overlayActions(`<button class="primary" onclick="location.href='${ep.cart}'">View cart</button>`);
+            logLine(out, 'RESULT', 'all items failed — likely out of stock');
+            $('summary').innerHTML = '<span class="bad">Add-to-cart failed for all items (likely out of stock).</span>';
+            $('resultOut').textContent = out.join('\n');
+            return;
+          }
+          logLine(out, 'partial', `added ${req.skus.length - failedSkus.length}/${req.skus.length}; failed: ${failedSkus.join(', ') || 'none'}`);
         }
 
         const voucherResults = [];
@@ -239,6 +272,16 @@
         $('summary').innerHTML = failedVouchers.length
           ? `<span class="warn">Cart POST succeeded; ${failedVouchers.length}/${voucherResults.length} voucher(s) failed or were rejected.</span>`
           : '<span class="ok">Cart POST succeeded; all voucher POSTs returned OK.</span>';
+
+        if (failedSkus.length) {
+          // Partial add — don't auto-redirect; customer should see what was skipped.
+          overlaySetIcon('&#9888;');
+          overlaySet('Some items were unavailable', `Couldn't add: ${failedSkus.join(', ')}. Everything else is in your cart.`);
+          overlayActions(`<button class="primary" onclick="location.href='${ep.cart}'">Go to cart</button>`);
+          $('summary').innerHTML += `<br><span class="warn">Skipped unavailable item(s): ${failedSkus.join(', ')}</span>`;
+          $('resultOut').textContent = out.join('\n');
+          return;
+        }
 
         if (req.redirect) {
           logLine(out, 'redirect', `Opening cart: ${ep.cart}`);
