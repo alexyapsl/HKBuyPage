@@ -47,6 +47,7 @@
     </p>
     <p class="muted">
       Flow: parse params → fire tracking if present → POST multi add-to-cart (falls back to per-item adds if one is out of stock) → POST vouchers one by one → redirect to cart.
+      Add <code>&demo=partial</code> (or <code>ok</code> / <code>oos</code>) to preview the full customer flow with the loading page — no POSTs are sent, so it works from any host.
     </p>
   </div>
 
@@ -74,6 +75,7 @@
 
     <div class="checks">
       <label><input type="checkbox" id="liveInput" /> Live mode — actually POST to Samsung</label>
+      <label><input type="checkbox" id="demoInput" /> Demo mode — simulate flow, no POST</label>
       <label><input type="checkbox" id="autorunInput" checked /> Autorun on open</label>
       <label><input type="checkbox" id="redirectInput" checked /> Redirect to cart after run</label>
     </div>
@@ -139,10 +141,13 @@
         skus: parseSkus(u.searchParams.get('skus') || ''),
         vouchers: splitList(u.searchParams.get('vouchers') || ''),
         live: u.searchParams.get('live') === '1',
+        demo: (u.searchParams.get('demo') || '').trim(),
         autorun: u.searchParams.get('autorun') === '1',
         redirect: u.searchParams.get('redirect') !== '0'
       };
     }
+
+    function sleep(ms) { return new Promise(r => window.setTimeout(r, ms)); }
 
     function endpoints(lang) {
       const apiLang = lang === 'hk_en' ? 'hk_en' : 'hk';
@@ -196,6 +201,69 @@
       lines.push(`${label}: ${value}`);
     }
 
+    // Simulated customer journey for previews off samsung.com (no POSTs are sent).
+    // ?demo=ok       -> all items added, vouchers applied, "taking you to cart"
+    // ?demo=partial  -> multi-add rejected, per-item retry, 2nd SKU out of stock
+    // ?demo=oos      -> every item unavailable
+    async function runDemo(req, out) {
+      const mode = req.demo === 'ok' || req.demo === 'oos' ? req.demo : 'partial';
+      logLine(out, 'MODE', `DEMO (${mode}) — simulated flow, no POST sent`);
+      const ep = endpoints(req.lang);
+
+      overlayShow();
+      overlaySet('Adding your items to the cart…', req.skus.length + ' item(s)');
+      $('ovCancelBtn').style.display = 'none';
+      logLine(out, 'POST addToCart (simulated)', ep.addToCart);
+      logLine(out, 'cart payload', JSON.stringify(req.skus));
+      await sleep(1800);
+
+      const failedSkus = [];
+      if (mode !== 'ok') {
+        logLine(out, 'addToCart status', '400 (simulated) — at least one item cannot be added');
+        overlaySet('Checking item availability…', 'Retrying items individually');
+        await sleep(1400);
+        for (let i = 0; i < req.skus.length; i++) {
+          const sku = req.skus[i];
+          const fails = mode === 'oos' || (mode === 'partial' && i === req.skus.length - 1);
+          await sleep(900);
+          logLine(out, `single ${sku.productCode}`, fails ? '400 — out of stock (simulated)' : '200 (simulated)');
+          if (fails) failedSkus.push(sku.productCode);
+        }
+      } else {
+        logLine(out, 'addToCart status', '200 (simulated)');
+      }
+
+      if (failedSkus.length === req.skus.length) {
+        overlaySetIcon('&#9888;');
+        overlaySet('Sorry, these items are unavailable', 'None of the items could be added to your cart. They may be out of stock.');
+        overlayActions(`<button class="primary" onclick="location.href='${ep.cart}'">View cart</button>`);
+        logLine(out, 'RESULT', 'all items failed — likely out of stock');
+        $('summary').innerHTML = '<span class="warn">Demo only — no POST was sent.</span>';
+        $('resultOut').textContent = out.join('\n');
+        return;
+      }
+
+      for (let i = 0; i < req.vouchers.length; i++) {
+        overlaySet('Applying vouchers…', `Voucher ${i + 1} of ${req.vouchers.length}: ${req.vouchers[i]}`);
+        logLine(out, `voucher ${req.vouchers[i]}`, '200 (simulated)');
+        await sleep(1100);
+      }
+
+      if (failedSkus.length) {
+        overlaySetIcon('&#9888;');
+        overlaySet('Some items were unavailable', `Couldn't add: ${failedSkus.join(', ')}. Everything else is in your cart.`);
+        overlayActions(`<button class="primary" onclick="location.href='${ep.cart}'">Go to cart</button>`);
+        logLine(out, 'RESULT', `partial add — skipped: ${failedSkus.join(', ')}`);
+      } else {
+        overlaySet('Done! Taking you to your cart…', '');
+        logLine(out, 'redirect (simulated)', ep.cart);
+        await sleep(1400);
+        overlayHide();
+      }
+      $('summary').innerHTML = '<span class="warn">Demo only — no POST was sent.</span>';
+      $('resultOut').textContent = out.join('\n');
+    }
+
     async function run(req) {
       const out = [];
       const ep = endpoints(req.lang);
@@ -206,6 +274,12 @@
 
       if (!req.skus.length) {
         $('resultOut').textContent = 'No SKUs parsed. Add ?skus=PRODUCT_CODE:QTY';
+        $('runBtn').disabled = false;
+        return;
+      }
+
+      if (req.demo) {
+        await runDemo(req, out);
         $('runBtn').disabled = false;
         return;
       }
@@ -321,7 +395,7 @@
       if (!req.autorun) return;
       let seconds = 3;
       $('cancelBtn').disabled = false;
-      if (req.live) {
+      if (req.live || req.demo) {
         overlayShow();
         overlaySet('Preparing your cart…', `Starting in ${seconds}s…`);
         $('ovCancelBtn').style.display = '';
@@ -334,7 +408,7 @@
           window.clearInterval(state.autorunTimer);
           run(req);
         } else {
-          if (req.live) overlaySet('Preparing your cart…', `Starting in ${seconds}s…`);
+          if (req.live || req.demo) overlaySet('Preparing your cart…', `Starting in ${seconds}s…`);
           $('summary').innerHTML = `<span class="warn">Autorun in ${seconds}s… click Cancel autorun to stop.</span>`;
         }
       }, 1000);
@@ -349,6 +423,7 @@
       if (vouchers) u.searchParams.set('vouchers', vouchers);
       u.searchParams.set('lang', $('langInput').value);
       if ($('liveInput').checked) u.searchParams.set('live', '1');
+      if ($('demoInput').checked) u.searchParams.set('demo', 'partial');
       if ($('autorunInput').checked) u.searchParams.set('autorun', '1');
       if (!$('redirectInput').checked) u.searchParams.set('redirect', '0');
       $('builtLink').href = u.toString();
