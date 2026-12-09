@@ -1,0 +1,296 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Samsung Cart Runner POC</title>
+  <style>
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; margin: 32px auto; max-width: 980px; padding: 0 18px; background: #f7f8fb; color: #1d1d1f; }
+    .card { background: #fff; border-radius: 16px; padding: 24px; margin-bottom: 18px; box-shadow: 0 8px 24px rgba(0,0,0,.08); }
+    h1 { margin-top: 0; }
+    label { display:block; font-weight: 600; margin: 14px 0 6px; }
+    input, textarea, select { width: 100%; box-sizing: border-box; padding: 10px 12px; border: 1px solid #d6d6db; border-radius: 10px; font: inherit; }
+    textarea { min-height: 88px; resize: vertical; }
+    button { border: 0; border-radius: 999px; padding: 12px 20px; font-weight: 700; cursor: pointer; margin: 8px 8px 0 0; }
+    .primary { background:#1428a0; color:#fff; }
+    .secondary { background:#e8ecf7; color:#1428a0; }
+    .danger { background:#c62828; color:#fff; }
+    .muted { color:#6e6e73; font-size: 13px; }
+    .row { display:grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+    .checks { display:flex; gap:18px; flex-wrap:wrap; margin-top: 12px; }
+    .checks label { display:flex; align-items:center; gap:8px; margin:0; font-weight:500; }
+    .checks input { width:auto; }
+    pre { white-space: pre-wrap; word-break: break-word; background:#111827; color:#e5e7eb; padding:14px; border-radius:12px; min-height: 120px; }
+    .ok { color:#2e7d32; } .bad { color:#c62828; } .warn { color:#b26a00; }
+    .pill { display:inline-block; padding:3px 10px; border-radius:999px; background:#eef2ff; color:#1428a0; font-size:12px; font-weight:700; }
+    a { color:#1428a0; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>🛒 Samsung Cart Runner POC <span class="pill">new file only</span></h1>
+    <p class="muted">
+      Accepts URL params like:
+      <code>?skus=SM-F9760ZKPTGY:1,SM-F9760ZVPTGY:1&vouchers=SPAY2026,HELLO2026&lang=hk&live=1&autorun=1</code>
+    </p>
+    <p class="muted">
+      Flow: parse params → fire tracking if present → POST multi add-to-cart → POST vouchers one by one → redirect to cart.
+    </p>
+  </div>
+
+  <div class="card">
+    <h2>1) Generate link</h2>
+    <div class="row">
+      <div>
+        <label for="langInput">Language / API path</label>
+        <select id="langInput">
+          <option value="hk">hk / zh_HK</option>
+          <option value="hk_en">hk_en / en_HK</option>
+        </select>
+      </div>
+      <div>
+        <label for="baseInput">Page base URL</label>
+        <input id="baseInput" value="https://www.samsung.com/hk/cart-runner-poc.html" />
+      </div>
+    </div>
+
+    <label for="skusInput">SKUs — one per line or comma-separated. Format: <code>PRODUCT_CODE:QTY</code></label>
+    <textarea id="skusInput" placeholder="SM-F9760ZKPTGY:1&#10;SM-F9760ZVPTGY:1"></textarea>
+
+    <label for="vouchersInput">Voucher codes — one per line or comma-separated</label>
+    <textarea id="vouchersInput" placeholder="SPAY2026&#10;HELLO2026"></textarea>
+
+    <div class="checks">
+      <label><input type="checkbox" id="liveInput" /> Live mode — actually POST to Samsung</label>
+      <label><input type="checkbox" id="autorunInput" checked /> Autorun on open</label>
+      <label><input type="checkbox" id="redirectInput" checked /> Redirect to cart after run</label>
+    </div>
+
+    <button class="secondary" id="buildBtn">Build POC link</button>
+    <button class="secondary" id="copyBtn">Copy link</button>
+    <p><a id="builtLink" href="#" target="_blank" rel="noopener">Built link will appear here</a></p>
+  </div>
+
+  <div class="card">
+    <h2>2) Runner</h2>
+    <p class="muted">Current parsed request:</p>
+    <pre id="parsedOut">Loading…</pre>
+    <button class="primary" id="runBtn">Run now</button>
+    <button class="danger" id="cancelBtn" disabled>Cancel autorun</button>
+    <button class="secondary" id="cartBtn">Open cart</button>
+    <p id="summary" class="muted"></p>
+    <pre id="resultOut">Result log will appear here.</pre>
+  </div>
+
+  <script>
+    const $ = (id) => document.getElementById(id);
+    const state = { autorunTimer: null, cancelled: false };
+
+    function splitList(value) {
+      return (value || '')
+        .split(/[\n,]+/)
+        .map(s => s.trim())
+        .filter(Boolean);
+    }
+
+    function parseSkus(value) {
+      return splitList(value).map((item) => {
+        const [productCode, qtyRaw] = item.split(':').map(s => (s || '').trim());
+        const qty = Math.max(1, parseInt(qtyRaw || '1', 10) || 1);
+        return { productCode, qty, services: [] };
+      }).filter(p => p.productCode);
+    }
+
+    function getParams() {
+      const u = new URL(window.location.href);
+      const lang = (u.searchParams.get('lang') || 'hk').trim();
+      return {
+        lang: lang === 'hk_en' ? 'hk_en' : 'hk',
+        skus: parseSkus(u.searchParams.get('skus') || ''),
+        vouchers: splitList(u.searchParams.get('vouchers') || ''),
+        live: u.searchParams.get('live') === '1',
+        autorun: u.searchParams.get('autorun') === '1',
+        redirect: u.searchParams.get('redirect') !== '0'
+      };
+    }
+
+    function endpoints(lang) {
+      const apiLang = lang === 'hk_en' ? 'hk_en' : 'hk';
+      const voucherLang = lang === 'hk_en' ? 'en_HK' : 'zh_HK';
+      return {
+        addToCart: `https://api.shop.samsung.com/tokocommercewebservices/v2/${apiLang}/addToCart/multi/?fields=BASIC`,
+        vouchers: `https://p1-sms-api-cdn.shop.samsung.com/tokocommercewebservices/v2/${apiLang}/users/current/carts/current/vouchers?lang=${voucherLang}&curr=HKD`,
+        cart: `https://shop.samsung.com/${apiLang}/cart`
+      };
+    }
+
+    function fireTracking(req) {
+      const items = req.skus.map(p => ({ item_id: p.productCode, item_name: p.productCode, quantity: p.qty }));
+      if (typeof fbq === 'function') {
+        fbq('track', 'AddToCart', {
+          content_name: items.map(i => i.item_name).join(', '),
+          content_ids: items.map(i => i.item_id),
+          currency: 'HKD'
+        });
+      }
+      if (typeof gtag === 'function') {
+        gtag('event', 'add_to_cart', { currency: 'HKD', items });
+      }
+    }
+
+    async function postJson(url, body) {
+      const res = await fetch(url, {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          'Accept': 'application/json, text/javascript, */*; q=0.01',
+          'Origin': 'https://www.samsung.com',
+          'Referer': 'https://www.samsung.com/'
+        },
+        body: JSON.stringify(body)
+      });
+      const text = await res.text();
+      let json = null;
+      try { json = JSON.parse(text); } catch (_) {}
+      return {
+        ok: res.ok,
+        status: res.status,
+        contentType: res.headers.get('content-type'),
+        json,
+        textSnippet: text.slice(0, 2000)
+      };
+    }
+
+    function logLine(lines, label, value) {
+      lines.push(`${label}: ${value}`);
+    }
+
+    async function run(req) {
+      const out = [];
+      const ep = endpoints(req.lang);
+      $('cancelBtn').disabled = true;
+      $('runBtn').disabled = true;
+      $('resultOut').textContent = 'Running…';
+      $('summary').textContent = '';
+
+      if (!req.skus.length) {
+        $('resultOut').textContent = 'No SKUs parsed. Add ?skus=PRODUCT_CODE:QTY';
+        $('runBtn').disabled = false;
+        return;
+      }
+
+      if (!req.live) {
+        logLine(out, 'MODE', 'DRY RUN — add live=1 to POST for real');
+        logLine(out, 'POST addToCart', ep.addToCart);
+        logLine(out, 'cart payload', JSON.stringify(req.skus, null, 2));
+        logLine(out, 'voucher POSTs', req.vouchers.length ? req.vouchers.join(', ') : '(none)');
+        logLine(out, 'voucher endpoint', ep.vouchers);
+        logLine(out, 'redirect target', req.redirect ? ep.cart : '(disabled)');
+        $('resultOut').textContent = out.join('\n');
+        $('summary').innerHTML = '<span class="warn">Dry run only. No POST sent.</span>';
+        $('runBtn').disabled = false;
+        return;
+      }
+
+      try {
+        fireTracking(req);
+        logLine(out, 'tracking', 'fbq/gtag AddToCart fired if available');
+
+        const cartRes = await postJson(ep.addToCart, req.skus);
+        logLine(out, 'addToCart status', `${cartRes.status} (${cartRes.contentType || 'unknown content-type'})`);
+        if (!cartRes.ok) {
+          logLine(out, 'addToCart error', cartRes.textSnippet || '(empty body)');
+          throw new Error(cartRes.status === 400 ? 'Samsung rejected add-to-cart (400).' : `Add-to-cart failed (${cartRes.status}).`);
+        }
+
+        const voucherResults = [];
+        for (const voucherId of req.vouchers) {
+          const voucherRes = await postJson(ep.vouchers, { voucherId, voucherPopup: false });
+          voucherResults.push({ voucherId, status: voucherRes.status, ok: voucherRes.ok, snippet: voucherRes.textSnippet.slice(0, 300) });
+          logLine(out, `voucher ${voucherId}`, `${voucherRes.status}${voucherRes.ok ? '' : ' — not accepted'}`);
+        }
+
+        const failedVouchers = voucherResults.filter(v => !v.ok);
+        $('summary').innerHTML = failedVouchers.length
+          ? `<span class="warn">Cart POST succeeded; ${failedVouchers.length}/${voucherResults.length} voucher(s) failed or were rejected.</span>`
+          : '<span class="ok">Cart POST succeeded; all voucher POSTs returned OK.</span>';
+
+        if (req.redirect) {
+          logLine(out, 'redirect', `Opening cart: ${ep.cart}`);
+          $('resultOut').textContent = out.join('\n');
+          window.setTimeout(() => { window.location.href = ep.cart; }, 1200);
+          return;
+        }
+        $('resultOut').textContent = out.join('\n');
+      } catch (err) {
+        logLine(out, 'ERROR', err.message || String(err));
+        $('resultOut').textContent = out.join('\n');
+        $('summary').innerHTML = '<span class="bad">Run failed. If this page is not on samsung.com / shop.samsung.com, CORS/login cookies will block the POST.</span>';
+      } finally {
+        $('runBtn').disabled = false;
+      }
+    }
+
+    function refreshParsed() {
+      const req = getParams();
+      $('parsedOut').textContent = JSON.stringify(req, null, 2);
+      return req;
+    }
+
+    function scheduleAutorun() {
+      const req = refreshParsed();
+      if (!req.autorun) return;
+      let seconds = 3;
+      $('cancelBtn').disabled = false;
+      $('summary').innerHTML = `<span class="warn">Autorun in ${seconds}s… click Cancel autorun to stop.</span>`;
+      state.autorunTimer = window.setInterval(() => {
+        if (state.cancelled) return;
+        seconds -= 1;
+        if (seconds <= 0) {
+          window.clearInterval(state.autorunTimer);
+          run(req);
+        } else {
+          $('summary').innerHTML = `<span class="warn">Autorun in ${seconds}s… click Cancel autorun to stop.</span>`;
+        }
+      }, 1000);
+    }
+
+    function buildLinkFromForm() {
+      const base = $('baseInput').value.trim() || window.location.href.split('?')[0];
+      const skus = splitList($('skusInput').value).join(',');
+      const vouchers = splitList($('vouchersInput').value).join(',');
+      const u = new URL(base);
+      if (skus) u.searchParams.set('skus', skus);
+      if (vouchers) u.searchParams.set('vouchers', vouchers);
+      u.searchParams.set('lang', $('langInput').value);
+      if ($('liveInput').checked) u.searchParams.set('live', '1');
+      if ($('autorunInput').checked) u.searchParams.set('autorun', '1');
+      if (!$('redirectInput').checked) u.searchParams.set('redirect', '0');
+      $('builtLink').href = u.toString();
+      $('builtLink').textContent = u.toString();
+      return u.toString();
+    }
+
+    $('buildBtn').addEventListener('click', buildLinkFromForm);
+    $('copyBtn').addEventListener('click', async () => {
+      const link = $('builtLink').href && $('builtLink').href !== '#' ? $('builtLink').href : buildLinkFromForm();
+      await navigator.clipboard.writeText(link);
+      $('summary').textContent = 'Link copied.';
+    });
+    $('runBtn').addEventListener('click', () => run(refreshParsed()));
+    $('cancelBtn').addEventListener('click', () => {
+      state.cancelled = true;
+      if (state.autorunTimer) window.clearInterval(state.autorunTimer);
+      $('cancelBtn').disabled = true;
+      $('summary').innerHTML = '<span class="bad">Autorun cancelled.</span>';
+    });
+    $('cartBtn').addEventListener('click', () => {
+      const req = refreshParsed();
+      window.location.href = endpoints(req.lang).cart;
+    });
+
+    scheduleAutorun();
+  </script>
+</body>
+</html>
